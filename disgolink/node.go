@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/disgoorg/disgolink/v4/internal/ctxhelper"
 	"github.com/disgoorg/disgolink/v4/lavalink"
 )
 
@@ -76,6 +77,9 @@ type Node struct {
 
 	conn   *websocket.Conn
 	connMu sync.Mutex
+	// ctx lives from Open until Close. Connecting and reconnecting stop when it's done.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	statusMu sync.Mutex
 	status   Status
@@ -117,8 +121,33 @@ func (n *Node) Stats() lavalink.Stats {
 	return n.stats
 }
 
+// Open connects to the node, retrying with backoff until it succeeds, ctx is done or Close is called.
 func (n *Node) Open(ctx context.Context) error {
+	n.connMu.Lock()
+	if n.ctx == nil || n.ctx.Err() != nil {
+		n.ctx, n.cancel = context.WithCancel(context.Background())
+	}
+	nodeCtx := n.ctx
+	n.connMu.Unlock()
+
+	// stop opening when the node is closed meanwhile
+	ctx, cancel := ctxhelper.Merge(ctx, nodeCtx)
+	defer cancel()
+
 	return n.doReconnect(ctx)
+}
+
+// nodeContext returns the context that lives until Close. It's done if the node was never opened.
+func (n *Node) nodeContext() context.Context {
+	n.connMu.Lock()
+	defer n.connMu.Unlock()
+
+	if n.ctx == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	return n.ctx
 }
 
 func (n *Node) open(ctx context.Context) error {
@@ -151,6 +180,7 @@ func (n *Node) open(ctx context.Context) error {
 	if err != nil {
 		var body []byte
 		if rs != nil {
+			defer rs.Body.Close()
 			data, readErr := io.ReadAll(rs.Body)
 			if readErr != nil {
 				n.logger.ErrorContext(ctx, "error while reading response body", slog.Any("err", readErr))
@@ -176,7 +206,19 @@ func (n *Node) open(ctx context.Context) error {
 	return nil
 }
 
+// Close disconnects from the node and stops reconnecting. The Lavalink session stays resumable if resuming is enabled.
 func (n *Node) Close() {
+	n.connMu.Lock()
+	if n.cancel != nil {
+		n.cancel()
+	}
+	n.connMu.Unlock()
+
+	n.disconnect()
+}
+
+// disconnect closes the connection without stopping a reconnect, for when the connection dropped.
+func (n *Node) disconnect() {
 	n.connMu.Lock()
 	defer n.connMu.Unlock()
 
@@ -199,28 +241,16 @@ func (n *Node) Close() {
 	}
 }
 
+// doReconnect connects right away and retries with an exponential backoff of up to maximumConnectDelay until ctx is done.
 func (n *Node) doReconnect(ctx context.Context) error {
 	var (
-		try              int
-		backoffIncrement int
+		try   int
+		delay = time.Second
 	)
-
 	for {
-		// Exponentially backoff up to a limit of 10s
-		delay := time.Duration(1<<backoffIncrement) * time.Second
-		if delay > maximumConnectDelay {
-			delay = maximumConnectDelay
-		} else {
-			backoffIncrement++
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-
 		err := n.open(ctx)
 		if err == nil {
 			// Successfully connected, our job here is done
@@ -231,17 +261,31 @@ func (n *Node) doReconnect(ctx context.Context) error {
 			return err
 		}
 
-		n.logger.ErrorContext(ctx, "failed to reconnect node", slog.Any("err", err), slog.Int("try", try), slog.Duration("delay", delay))
 		n.statusMu.Lock()
 		n.status = StatusDisconnected
 		n.statusMu.Unlock()
 
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n.logger.ErrorContext(ctx, "failed to connect to node, retrying", slog.Any("err", err), slog.Int("try", try), slog.Duration("delay", delay))
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 		try++
+		// Exponentially backoff up to a limit of maximumConnectDelay
+		delay = min(delay*2, maximumConnectDelay)
 	}
 }
 
+// reconnect reconnects after the connection dropped, until it succeeds or Close is called.
 func (n *Node) reconnect() {
-	if err := n.doReconnect(context.Background()); err != nil {
+	if err := n.doReconnect(n.nodeContext()); err != nil && !errors.Is(err, context.Canceled) {
 		n.logger.Error("failed to reopen node", slog.Any("err", err))
 	}
 }
@@ -267,7 +311,7 @@ func (n *Node) listen(conn *websocket.Conn) {
 				n.logger.Warn("failed to read next message from node", slog.Any("err", err))
 			}
 
-			n.Close()
+			n.disconnect()
 			if reconnect {
 				go n.reconnect()
 			}
