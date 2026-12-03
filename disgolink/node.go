@@ -19,10 +19,11 @@ import (
 const maximumConnectDelay = 60 * time.Second
 
 type NodeConfig struct {
-	Name      string `json:"name"`
-	Address   string `json:"address"`
-	Password  string `json:"password"`
-	Secure    bool   `json:"secure"`
+	Name     string `json:"name"`
+	Address  string `json:"address"`
+	Password string `json:"password"`
+	Secure   bool   `json:"secure"`
+	// SessionID is the session to resume on the first connect. Node.SessionID returns the current one.
 	SessionID string `json:"session_id"`
 }
 
@@ -57,10 +58,11 @@ var ErrNodeAlreadyConnected = errors.New("node already connected")
 
 func newNode(logger *slog.Logger, config NodeConfig, client *Client, httpClient *http.Client) *Node {
 	node := &Node{
-		logger: logger.With(slog.String("name", "disgolink_node"), slog.String("node_name", config.Name)),
-		Config: config,
-		Client: client,
-		status: StatusDisconnected,
+		logger:    logger.With(slog.String("name", "disgolink_node"), slog.String("node_name", config.Name)),
+		Config:    config,
+		Client:    client,
+		status:    StatusDisconnected,
+		sessionID: config.SessionID,
 	}
 	node.Rest = newRestClient(logger, node, httpClient)
 	return node
@@ -80,6 +82,25 @@ type Node struct {
 
 	statsMu sync.Mutex
 	stats   lavalink.Stats
+
+	sessionMu sync.Mutex
+	sessionID string
+}
+
+// SessionID returns the ID of the node's current Lavalink session.
+// It starts as NodeConfig.SessionID and changes with every ready message, so it's the one to resume with.
+func (n *Node) SessionID() string {
+	n.sessionMu.Lock()
+	defer n.sessionMu.Unlock()
+
+	return n.sessionID
+}
+
+func (n *Node) setSessionID(sessionID string) {
+	n.sessionMu.Lock()
+	defer n.sessionMu.Unlock()
+
+	n.sessionID = sessionID
 }
 
 func (n *Node) Status() Status {
@@ -122,11 +143,7 @@ func (n *Node) open(ctx context.Context) error {
 		"Client-Name":   []string{fmt.Sprintf("%s/%s", Name, Version)},
 	}
 
-	sessionID := n.Config.SessionID
-	if sessionID == "" {
-		sessionID = n.Config.SessionID
-	}
-	if sessionID != "" {
+	if sessionID := n.SessionID(); sessionID != "" {
 		header.Add("Session-Id", sessionID)
 	}
 
@@ -279,7 +296,7 @@ func (n *Node) listen(conn *websocket.Conn) {
 
 		switch m := message.(type) {
 		case lavalink.ReadyMessage:
-			n.Config.SessionID = m.SessionID
+			n.setSessionID(m.SessionID)
 			if m.Resumed {
 				n.logger.Info("successfully resumed session", slog.String("session_id", m.SessionID))
 			} else {
