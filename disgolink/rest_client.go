@@ -73,27 +73,27 @@ func (c *RestClient) Stats(ctx context.Context) (stats *lavalink.Stats, err erro
 }
 
 func (c *RestClient) UpdateSession(ctx context.Context, sessionUpdate lavalink.SessionUpdate) (session *lavalink.Session, err error) {
-	err = c.doJSON(ctx, http.MethodPatch, EndpointUpdateSession.Format(c.node.Config.SessionID), sessionUpdate, &session)
+	err = c.doJSON(ctx, http.MethodPatch, EndpointUpdateSession.Format(c.node.SessionID()), sessionUpdate, &session)
 	return
 }
 
 func (c *RestClient) Players(ctx context.Context) (players []lavalink.Player, err error) {
-	err = c.doJSON(ctx, http.MethodGet, EndpointPlayers.Format(c.node.Config.SessionID), nil, &players)
+	err = c.doJSON(ctx, http.MethodGet, EndpointPlayers.Format(c.node.SessionID()), nil, &players)
 	return
 }
 
 func (c *RestClient) Player(ctx context.Context, guildID snowflake.ID) (player *lavalink.Player, err error) {
-	err = c.doJSON(ctx, http.MethodGet, EndpointPlayer.Format(c.node.Config.SessionID, guildID), nil, &player)
+	err = c.doJSON(ctx, http.MethodGet, EndpointPlayer.Format(c.node.SessionID(), guildID), nil, &player)
 	return
 }
 
 func (c *RestClient) UpdatePlayer(ctx context.Context, guildID snowflake.ID, playerUpdate lavalink.PlayerUpdate) (player *lavalink.Player, err error) {
-	err = c.doJSON(ctx, http.MethodPatch, EndpointUpdatePlayer.Format(c.node.Config.SessionID, guildID, playerUpdate.NoReplace), playerUpdate, &player)
+	err = c.doJSON(ctx, http.MethodPatch, EndpointUpdatePlayer.Format(c.node.SessionID(), guildID, playerUpdate.NoReplace), playerUpdate, &player)
 	return
 }
 
 func (c *RestClient) DestroyPlayer(ctx context.Context, guildID snowflake.ID) error {
-	_, _, err := c.do(ctx, http.MethodDelete, EndpointDestroyPlayer.Format(c.node.Config.SessionID, guildID), nil)
+	_, _, err := c.do(ctx, http.MethodDelete, EndpointDestroyPlayer.Format(c.node.SessionID(), guildID), nil)
 	return err
 }
 

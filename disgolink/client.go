@@ -56,18 +56,24 @@ func (c *Client) UserID() snowflake.ID {
 // It will open the node and return it.
 // If a node with the same name already exists, it will return ErrNodeAlreadyExists.
 // If the node fails to connect, it will retry until the context is done.
+// If it never connects, the node is removed again, so AddNode can be called again later.
 func (c *Client) AddNode(ctx context.Context, config NodeConfig) (*Node, error) {
-	if n := c.Node(config.Name); n != nil {
+	c.nodesMu.Lock()
+	if _, ok := c.nodes[config.Name]; ok {
+		c.nodesMu.Unlock()
 		return nil, ErrNodeAlreadyExists
 	}
-
 	node := newNode(c.logger, config, c, c.httpClient)
-
-	c.nodesMu.Lock()
 	c.nodes[config.Name] = node
 	c.nodesMu.Unlock()
 
 	if err := node.Open(ctx); err != nil {
+		node.Close()
+		c.nodesMu.Lock()
+		if c.nodes[config.Name] == node {
+			delete(c.nodes, config.Name)
+		}
+		c.nodesMu.Unlock()
 		return nil, fmt.Errorf("failed to open node %s: %w", config.Name, err)
 	}
 
