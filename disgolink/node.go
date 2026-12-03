@@ -180,7 +180,7 @@ func (n *Node) open(ctx context.Context) error {
 	if err != nil {
 		var body []byte
 		if rs != nil {
-			defer rs.Body.Close()
+			defer func() { _ = rs.Body.Close() }()
 			data, readErr := io.ReadAll(rs.Body)
 			if readErr != nil {
 				n.logger.ErrorContext(ctx, "error while reading response body", slog.Any("err", readErr))
