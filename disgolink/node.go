@@ -66,6 +66,9 @@ func newNode(logger *slog.Logger, config NodeConfig, client *Client, httpClient 
 		sessionID: config.SessionID,
 	}
 	node.Rest = newRestClient(logger, node, httpClient)
+	// the node isn't open yet, so its context starts out done
+	node.ctx, node.cancel = context.WithCancel(context.Background())
+	node.cancel()
 	return node
 }
 
@@ -124,7 +127,7 @@ func (n *Node) Stats() lavalink.Stats {
 // Open connects to the node, retrying with backoff until it succeeds, ctx is done or Close is called.
 func (n *Node) Open(ctx context.Context) error {
 	n.connMu.Lock()
-	if n.ctx == nil || n.ctx.Err() != nil {
+	if n.ctx.Err() != nil {
 		n.ctx, n.cancel = context.WithCancel(context.Background())
 	}
 	nodeCtx := n.ctx
@@ -137,16 +140,11 @@ func (n *Node) Open(ctx context.Context) error {
 	return n.doReconnect(ctx)
 }
 
-// nodeContext returns the context that lives until Close. It's done if the node was never opened.
+// nodeContext returns the context that lives until Close. It's done while the node isn't open.
 func (n *Node) nodeContext() context.Context {
 	n.connMu.Lock()
 	defer n.connMu.Unlock()
 
-	if n.ctx == nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		return ctx
-	}
 	return n.ctx
 }
 
@@ -209,9 +207,7 @@ func (n *Node) open(ctx context.Context) error {
 // Close disconnects from the node and stops reconnecting. The Lavalink session stays resumable if resuming is enabled.
 func (n *Node) Close() {
 	n.connMu.Lock()
-	if n.cancel != nil {
-		n.cancel()
-	}
+	n.cancel()
 	n.connMu.Unlock()
 
 	n.disconnect()
